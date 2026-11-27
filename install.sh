@@ -143,7 +143,13 @@ choose() {
 }
 
 TMP=""
-cleanup() { [[ -n $TMP && -d $TMP ]] && rm -rf "$TMP"; return 0; }
+cleanup() {
+  if [[ -n $TMP && -d $TMP ]]; then
+    chmod -R u+rwX "$TMP" 2>/dev/null   # a broken archive can leave folders we can't enter
+    rm -rf "$TMP"
+  fi
+  return 0
+}
 trap cleanup EXIT
 tmpdir() { [[ -n $TMP ]] || TMP="$(mktemp -d -t mania-overlay-install.XXXXXX)"; }
 
@@ -413,15 +419,50 @@ github_problem() {
   esac
 }
 
+# Unzip with Python instead of unzip(1). Zips made on Windows (ManiaMapAnalyser's, since v3.0.3)
+# use backslashes in paths and store folders with no Unix permissions: unzip then exits 1 on the
+# warning and creates folders like "drw-r--r--" that you can neither enter nor delete.
+# This turns backslashes into slashes, gives everything normal permissions (keeping a stored
+# executable bit), and refuses absolute paths or "..".
+extract_zip() {
+  python3 -c '
+import os, stat, sys, zipfile
+src, dest = sys.argv[1], os.path.realpath(sys.argv[2])
+with zipfile.ZipFile(src) as z:
+    for info in z.infolist():
+        name = info.filename.replace("\\", "/")
+        parts = [p for p in name.split("/") if p not in ("", ".")]
+        if not parts:
+            continue
+        if name.startswith("/") or ".." in parts or ":" in parts[0]:
+            sys.exit(f"unsafe path in zip: {info.filename!r}")
+        target = os.path.join(dest, *parts)
+        if name.endswith("/"):
+            os.makedirs(target, mode=0o755, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), mode=0o755, exist_ok=True)
+        with z.open(info) as fsrc, open(target, "wb") as fdst:
+            while chunk := fsrc.read(1 << 20):
+                fdst.write(chunk)
+        unix_mode = info.external_attr >> 16 if info.create_system == 3 else 0
+        os.chmod(target, 0o755 if unix_mode & 0o111 else 0o644)
+' "$1" "$2"
+}
+
 extract() { # extract archive into dir
   local f="$1" d="$2"
   mkdir -p "$d"
   case "$f" in
-    *.zip) unzip -q -o "$f" -d "$d" ;;
+    *.zip) extract_zip "$f" "$d" || return 1 ;;
     *.tar.gz|*.tgz) tar -xzf "$f" -C "$d" ;;
     *.tar.xz) tar -xJf "$f" -C "$d" ;;
-    *) if unzip -tq "$f" >/dev/null 2>&1; then unzip -q -o "$f" -d "$d"; else tar -xf "$f" -C "$d"; fi ;;
+    *) if python3 -c 'import sys, zipfile; sys.exit(not zipfile.is_zipfile(sys.argv[1]))' "$f"; then
+         extract_zip "$f" "$d" || return 1
+       else
+         tar -xf "$f" -C "$d"
+       fi ;;
   esac
+  chmod -R u+rwX "$d"   # whatever the archive said, we must be able to read and delete it
 }
 
 detect_osu_path() {

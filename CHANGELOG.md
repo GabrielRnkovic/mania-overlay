@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.5
+
+- Installer: fix "stopped at line 420" and a flood of "Permission denied" when installing
+  ManiaMapAnalyser v3.0.3+. That zip was made on Windows (backslash paths, no Unix permissions), so
+  unzip warned (exit 1) and created folders nobody could enter or delete. Zips are now unpacked by a
+  small Python routine that fixes paths and permissions and refuses unsafe paths.
+
 ## 0.4.4
 
 - Fix everything being tiny and squashed into the top-left corner with WebKitGTK 2.54 (Fedora 44).
